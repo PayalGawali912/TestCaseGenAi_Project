@@ -2,6 +2,7 @@
 import User from '../Model/User.js';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import { genrateAccessToken, genrateRefreshToken } from '../utils/auth.utils.js';
 
 // Register API
 export const registerUser = async (req, res) => {
@@ -71,18 +72,15 @@ export const loginUser = async (req, res) => {
         }
 
         // Generate Access Token
-        const accessToken = jwt.sign(
-            { userId: user._id },
-            process.env.ACCESS_TOKEN_SECRET,
-            { expiresIn: '15m' }
-        );
+
+        const accessToken = genrateAccessToken({
+            userId: user._id
+        })
 
         // Generate Refresh Token
-        const refreshToken = jwt.sign(
-            { userId: user._id },
-            process.env.REFRESH_TOKEN_SECRET,
-            { expiresIn: '7d' }
-        );
+        const refreshToken = genrateRefreshToken({
+            userId: user._id
+        })
 
         // Save Refresh Token in Database
         user.refreshToken = refreshToken;
@@ -97,7 +95,6 @@ export const loginUser = async (req, res) => {
         });
 
         res.status(200).json({
-            success: true,
             message: 'Login successful',
             accessToken,
             data: {
@@ -109,7 +106,6 @@ export const loginUser = async (req, res) => {
 
     } catch (error) {
         res.status(500).json({
-            success: false,
             message: error.message
         });
     }
@@ -120,48 +116,57 @@ export const loginUser = async (req, res) => {
 
 export const refreshAccessToken = async (req, res) => {
     try {
+        // 1. Get Refresh Token from Cookie
         const refreshToken = req.cookies.refreshToken;
 
         if (!refreshToken) {
             return res.status(401).json({
                 success: false,
-                message: 'Refresh token not found'
+                message: "Refresh token not found"
             });
         }
 
-        // Verify Refresh Token
-        const decoded = jwt.verify(
-            refreshToken,
-            process.env.REFRESH_TOKEN_SECRET
-        );
+        // 2. Verify Refresh Token
+        const decoded = await verifyRefreshToken(refreshToken);
 
-        // Find user and check saved Refresh Token
+        // 3. Find User
         const user = await User.findById(decoded.userId);
 
+        // 4. Check Database Refresh Token
         if (!user || user.refreshToken !== refreshToken) {
             return res.status(401).json({
                 success: false,
-                message: 'Invalid refresh token'
+                message: "Invalid refresh token"
             });
         }
 
-        // Generate new Access Token
-        const newAccessToken = jwt.sign(
-            { userId: user._id },
-            process.env.ACCESS_TOKEN_SECRET,
-            { expiresIn: '15m' }
-        );
+        // 5. Generate New Tokens
+        const newAccessToken = genrateAccessToken(user._id);
+        const newRefreshToken = genrateRefreshToken(user._id);
 
-        res.status(200).json({
+        // 6. Save New Refresh Token
+        user.refreshToken = newRefreshToken;
+        await user.save();
+
+        // 7. Store New Refresh Token in Cookie
+        res.cookie("refreshToken", newRefreshToken, {
+            httpOnly: true,
+            secure: process.env.NODE_ENV === "production",
+            sameSite: "strict",
+            maxAge: 7 * 24 * 60 * 60 * 1000
+        });
+
+        // 8. Send Response
+        return res.status(200).json({
             success: true,
-            message: 'Access token refreshed successfully',
+            message: "Tokens refreshed successfully",
             accessToken: newAccessToken
         });
 
     } catch (error) {
-        res.status(401).json({
+        return res.status(401).json({
             success: false,
-            message: 'Invalid or expired refresh token'
+            message: "Invalid or expired refresh token"
         });
     }
 };
